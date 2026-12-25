@@ -39,6 +39,49 @@ SETTINGS = tracker.Settings(
 
 
 class SettingsTests(unittest.TestCase):
+    def test_multiple_tracking_numbers_require_unique_seven_digit_strings(self):
+        for invalid in (
+            None,
+            "abc",
+            [None],
+            [{}],
+            [{"passport_code": CODE}],
+            [{"passport_code": OTHER}, {"passport_code": " " + OTHER}],
+            [{"passport_code": "123"}],
+            [{"passport_code": 1234567}],
+            [{"passport_code": OTHER, "name": "a" * 43}],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError) as caught:
+                tracker.Settings.parse(
+                    {"passport_code": CODE, "additional_passports": invalid}
+                )
+            self.assertNotIn(CODE, str(caught.exception))
+            self.assertNotIn(OTHER, str(caught.exception))
+
+    def test_additional_passports_keep_order_and_optional_names(self):
+        self.assertEqual(tracker.Settings().passports, ())
+        settings = tracker.Settings.parse(
+            {
+                "name": "Main",
+                "passport_code": CODE,
+                "additional_passports": [
+                    {"passport_code": OTHER},
+                    {"passport_code": "0000002", "name": " Third "},
+                ],
+            }
+        )
+        self.assertEqual(
+            settings.passports,
+            (
+                tracker.Passport("Main", CODE),
+                tracker.Passport("", OTHER),
+                tracker.Passport("Third", "0000002"),
+            ),
+        )
+        self.assertEqual(tracker.Settings.parse(asdict(settings)), settings)
+        self.assertNotIn(OTHER, repr(settings))
+        self.assertNotIn("Third", repr(settings))
+
     def test_legacy_settings_enable_only_in_app_alerts_by_default(self):
         settings = tracker.Settings.parse({"passport_code": CODE})
         self.assertTrue(settings.in_app)
@@ -103,11 +146,18 @@ class SettingsTests(unittest.TestCase):
 
 
 class TelegramTests(unittest.TestCase):
+    def setUp(self):
+        self.entry = {
+            "source": "website",
+            "rows": [("Дані відправлено на перевірку", "1/2/2025, 4:05:06 PM"), SENT],
+            "checked": "2025-01-03T11:35:00+04:00",
+        }
+
     @patch("passport_check.build_opener")
-    def test_sends_only_generic_text_and_disables_redirects(self, build):
+    def test_sends_only_latest_checked_status_and_disables_redirects(self, build):
         opener = build.return_value
         opener.open.return_value = io.BytesIO(b'{"ok": true}')
-        tracker.send_telegram(TELEGRAM)
+        tracker.send_telegram(TELEGRAM, self.entry, manual=True)
         request = opener.open.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(
@@ -118,7 +168,12 @@ class TelegramTests(unittest.TestCase):
             parse_qs(request.data.decode()),
             {
                 "chat_id": [TELEGRAM.chat_id],
-                "text": [tracker.CHANGE_MESSAGE],
+                "text": [
+                    "Ukraine Passport Checker · Manual check\n"
+                    "Дані відправлено на перевірку\nSent for verification\n"
+                    "Status date · 02 Jan 2025, 16:05:06\n"
+                    "Checked · 2025-01-03 11:35:00+04:00"
+                ],
             },
         )
         handler = build.call_args.args[0]
@@ -127,6 +182,32 @@ class TelegramTests(unittest.TestCase):
                 request, None, 302, "", {}, "https://example.invalid"
             )
         )
+
+    def test_unknown_status_does_not_forward_private_or_arbitrary_text(self):
+        self.entry["rows"][0] = (
+            f"Документ {CODE} {SETTINGS.name} https://example.invalid",
+            "03.01.2025",
+        )
+        text = tracker._telegram_message(self.entry, manual=False)
+        self.assertIn("Status changed", text)
+        self.assertIn("dashboard", text)
+        for value in (CODE, SETTINGS.name, "example.invalid", SENT[0]):
+            self.assertNotIn(value, text)
+
+    def test_sequential_message_uses_position_only(self):
+        text = tracker._telegram_message(self.entry, manual=False, ordinal=2)
+        self.assertIn("Tracker #2", text)
+        self.assertNotIn(
+            "Tracker #", tracker._telegram_message(self.entry, manual=False)
+        )
+        with self.assertRaises(ValueError):
+            tracker._telegram_message(self.entry, manual=False, ordinal=CODE)
+
+    @patch("passport_check.build_opener")
+    def test_ignores_disabled_channels_and_pasted_timelines(self, build):
+        tracker.send_telegram(replace(TELEGRAM, enabled=False), self.entry, manual=True)
+        tracker.send_telegram(TELEGRAM, {**self.entry, "source": "pasted"}, manual=True)
+        build.assert_not_called()
 
     @patch("passport_check.build_opener")
     def test_api_and_transport_errors_hide_bot_token(self, build):
@@ -138,7 +219,7 @@ class TelegramTests(unittest.TestCase):
         ]
         for _ in range(3):
             with self.assertRaises(RuntimeError) as caught:
-                tracker.send_telegram(TELEGRAM)
+                tracker.send_telegram(TELEGRAM, self.entry, manual=False)
             self.assertNotIn(TELEGRAM.bot_token, str(caught.exception))
             self.assertIsNone(caught.exception.__context__)
 
@@ -253,8 +334,50 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(
                 tracker.run_single_check(settings, self.store)[1], expected
             )
-        self.telegram.assert_called_once_with(TELEGRAM)
+        self.telegram.assert_called_once()
+        bot, entry = self.telegram.call_args.args
+        self.assertEqual(bot, TELEGRAM)
+        self.assertEqual(entry["rows"][0], READY)
+        self.assertFalse(self.telegram.call_args.kwargs["manual"])
         self.notify.assert_not_called()
+
+    def test_manual_check_sends_once_even_on_first_and_unchanged_status(self):
+        settings = replace(SETTINGS, telegram=TELEGRAM)
+        self.check.side_effect = [[SENT], [SENT], [READY, SENT], [READY, SENT]]
+        for expected in ["First check", "No change", "Status changed"]:
+            entry, result = tracker.run_single_check(settings, self.store, manual=True)
+            self.assertEqual(entry["outcome"], expected)
+            self.assertIn("Telegram sent", result)
+            self.telegram.assert_called_once_with(
+                TELEGRAM, entry, manual=True, ordinal=None
+            )
+            self.telegram.reset_mock()
+        tracker.run_single_check(settings, self.store)
+        self.telegram.assert_not_called()
+        self.notify.assert_called_once_with(EMAIL)
+
+    def test_automatic_telegram_ignores_older_rows_and_latest_date_changes(self):
+        settings = replace(SETTINGS, telegram=TELEGRAM)
+        self.store.record(CODE, [READY])
+        self.check.side_effect = [
+            [READY, SENT],
+            [("Документ готовий.", "03.01.2025"), SENT],
+        ]
+        for _ in range(2):
+            entry, message = tracker.run_single_check(settings, self.store)
+            self.assertFalse(entry["latest_changed"])
+            self.assertIn("Email sent", message)
+        self.telegram.assert_not_called()
+
+    def test_failed_or_disabled_manual_checks_never_send(self):
+        self.check.side_effect = [mfa.CheckError("Unavailable"), [SENT], [READY, SENT]]
+        with self.assertRaises(mfa.CheckError):
+            tracker.run_single_check(
+                replace(SETTINGS, telegram=TELEGRAM), self.store, manual=True
+            )
+        for _ in range(2):
+            tracker.run_single_check(SETTINGS, self.store, manual=True)
+        self.telegram.assert_not_called()
 
     def test_channel_failures_are_independent(self):
         settings = replace(SETTINGS, telegram=TELEGRAM)
@@ -292,6 +415,33 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(self.store.history(CODE), before)
         self.notify.assert_not_called()
         self.telegram.assert_not_called()
+
+    def test_cli_checks_each_profile_in_order_even_after_failure(self):
+        settings = replace(
+            SETTINGS,
+            telegram=TELEGRAM,
+            additional_passports=(tracker.Passport("Second", OTHER),),
+        )
+        self.store.save(settings)
+        self.assertEqual(self.store.settings(), settings)
+        self.store.record(OTHER, [SENT])
+        self.check.side_effect = [mfa.CheckError("Unavailable"), [READY, SENT]]
+        with (
+            patch("passport_check.Store", return_value=self.store),
+            patch("passport_check.time.sleep", side_effect=KeyboardInterrupt),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            tracker.main()
+        self.assertEqual([c.args[0] for c in self.check.call_args_list], [CODE, OTHER])
+        self.telegram.assert_called_once()
+        self.assertEqual(
+            self.telegram.call_args.kwargs, {"manual": False, "ordinal": 2}
+        )
+        self.assertEqual(self.store.history(CODE), {})
+        self.assertEqual(self.store.history(OTHER)["rows"][0], list(READY))
+        for hidden in (OTHER, CODE, "Second", SETTINGS.name):
+            self.assertNotIn(hidden, output.getvalue())
 
     def test_failed_notification_keeps_new_status_without_repeated_alerts(self):
         self.store.record(CODE, [SENT])

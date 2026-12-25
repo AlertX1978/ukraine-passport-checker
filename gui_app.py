@@ -6,7 +6,7 @@ import os
 import secrets
 import threading
 import webbrowser
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
@@ -17,6 +17,7 @@ from werkzeug.serving import make_server
 import mfa
 from passport_check import (
     VERSION,
+    Passport,
     Settings,
     StorageError,
     Store,
@@ -39,12 +40,29 @@ class Dashboard:
         self.closed = False
         self.timer = None
         self.next_check = None
-        self.outcome = ""
-        self.error = ""
         self.settings = store.settings()
-        self.history = store.history(self.settings.passport_code)
-        self.attempt = None
+        self.active_index = None
+        self.profiles = {}
+        self.profiles = self._profiles(self.settings)
         self._schedule()
+
+    def _profiles(self, settings):
+        """Use internal keys for history and session-specific references in the UI."""
+        profiles = {}
+        for passport in settings.passports or (Passport("", ""),):
+            code = passport.passport_code
+            entry = self.profiles.get(code)
+            if entry is None:
+                entry = dict(
+                    ref=secrets.token_urlsafe(12),
+                    history=self.store.history(code),
+                    code_tail=code[-2:],
+                    attempt=None,
+                    outcome="",
+                    error="",
+                )
+            profiles[code] = {**entry, "name": passport.name}
+        return profiles
 
     def _schedule(self):
         if self.timer:
@@ -63,22 +81,30 @@ class Dashboard:
     def _scheduled_check(self):
         with self.lock:
             if self.timer is threading.current_thread():
-                self.start_check()
+                self.start_check(manual=False)
 
     def state(self):
         with self.lock:
             data = asdict(self.settings)
             data["code_tail"] = data.pop("passport_code")[-2:]
+            passports = [dict(profile) for profile in self.profiles.values()]
+            primary = passports[0]
+            data["additional_passports"] = [
+                {key: item[key] for key in ("name", "code_tail", "ref")}
+                for item in passports[1:]
+            ]
             data["email"]["saved"] = bool(data["email"].pop("password"))
             data["telegram"]["saved"] = bool(data["telegram"].pop("bot_token"))
             return dict(
                 settings=data,
-                history=self.history,
+                passports=passports,
+                active_index=self.active_index,
+                history=primary["history"],
                 busy=self.busy,
-                error=self.error,
+                error=primary["error"],
                 next_check=self.next_check,
-                attempt=self.attempt,
-                outcome=self.outcome,
+                attempt=primary["attempt"],
+                outcome=primary["outcome"],
                 version=VERSION,
             )
 
@@ -89,8 +115,36 @@ class Dashboard:
             if not isinstance(data, dict):
                 raise ValueError("Review your settings.")
             previous = self.settings
+            if (
+                data.get("ref")
+                and data["ref"] != self.profiles[previous.passport_code]["ref"]
+            ):
+                raise ValueError("This profile changed. Reopen Settings.")
             if not data.get("passport_code"):
                 data["passport_code"] = previous.passport_code
+            # Resolve masked entries by stable reference. Removing an earlier row
+            # must never associate a name with another passport's number.
+            if "additional_passports" not in data:
+                data["additional_passports"] = [
+                    asdict(p) for p in previous.additional_passports
+                ]
+            extras = data["additional_passports"]
+            if not isinstance(extras, list) or not all(
+                isinstance(item, dict) for item in extras
+            ):
+                raise ValueError("Check the passport list.")
+            lookup = {
+                item["ref"]: code
+                for code, item in self.profiles.items()
+                if code != previous.passport_code
+            }
+            for extra in extras:
+                ref = extra.get("ref")
+                if ref:
+                    if not isinstance(ref, str) or ref not in lookup:
+                        raise ValueError("The passport list changed. Reopen Settings.")
+                    if not extra.get("passport_code"):
+                        extra["passport_code"] = lookup[ref]
             for key, field in (("email", "password"), ("telegram", "bot_token")):
                 section = data.setdefault(key, {})
                 if not isinstance(section, dict):
@@ -107,45 +161,75 @@ class Dashboard:
                         )
                     section[field] = getattr(old, field)
             settings = Settings.parse(data)
-            history = self.store.history(settings.passport_code)
+            profiles = self._profiles(settings)
             self.store.save(settings)
-            if settings.passport_code != previous.passport_code:
-                self.error = self.outcome = ""
-                self.attempt = None
             self.settings = settings
-            self.history = history
+            self.profiles = profiles
             self._schedule()
 
-    def start_check(self):
+    def start_check(self, *, manual=True):
         with self.lock:
             if self.busy or self.closed:
                 return False
             if not self.settings.passport_code:
                 raise ValueError("Add your tracking number in Settings first.")
             self.busy = True
-            self.error = self.outcome = ""
-            self.attempt = datetime.now().astimezone().isoformat(timespec="seconds")
+            for entry in self.profiles.values():
+                entry.update(outcome="", error="")
+            self.active_index = 0
             self._schedule()
             threading.Thread(
-                target=self._check, args=(self.settings,), daemon=True
+                target=self._check, args=(self.settings, manual), daemon=True
             ).start()
             return True
 
-    def _check(self, settings):
+    def _check(self, settings, manual):
         try:
-            history, outcome = run_single_check(settings, self.store)
-            with self.lock:
-                self.history, self.outcome = history, outcome
-        except (StorageError, mfa.CheckError) as exc:
-            with self.lock:
-                self.error = str(exc)
-        except Exception:
-            with self.lock:
-                self.error = (
-                    "The check failed. Try again later or open the official site."
+            passports = settings.passports
+            for index, passport in enumerate(passports):
+                with self.lock:
+                    if self.closed:
+                        return
+                    self.active_index = index
+                    entry = self.profiles[passport.passport_code]
+                    entry["attempt"] = (
+                        datetime.now().astimezone().isoformat(timespec="seconds")
+                    )
+                single = replace(
+                    settings,
+                    name=passport.name,
+                    passport_code=passport.passport_code,
+                    additional_passports=(),
                 )
+                try:
+                    history, outcome = run_single_check(
+                        single,
+                        self.store,
+                        manual=manual,
+                        ordinal=index + 1 if len(passports) > 1 else None,
+                    )
+                    with self.lock:
+                        entry.update(history=history, outcome=outcome)
+                except mfa.RateLimited as exc:
+                    with self.lock:
+                        entry["error"] = str(exc)
+                        for skipped in passports[index + 1 :]:
+                            self.profiles[skipped.passport_code].update(
+                                error="The site limited requests. The tracker skipped this check.",
+                                attempt=None,
+                            )
+                    break
+                except (StorageError, mfa.CheckError) as exc:
+                    with self.lock:
+                        entry["error"] = str(exc)
+                except Exception:
+                    with self.lock:
+                        entry["error"] = (
+                            "The check failed. Try again later or open the official site."
+                        )
         finally:
             with self.lock:
+                self.active_index = None
                 self.busy = False
                 self._schedule()
 
@@ -241,21 +325,29 @@ def create_app(dashboard, ticket):
         with dashboard.lock:
             if dashboard.busy or dashboard.closed:
                 return jsonify(error="Wait for the current check to finish."), 409
-            code = dashboard.settings.passport_code
-            if not code or not isinstance(data, dict):
+            if not dashboard.settings.passport_code or not isinstance(data, dict):
                 return jsonify(error="Save a tracking number first."), 400
+            ref = data.get("ref")
+            if not ref and len(dashboard.profiles) == 1:
+                ref = next(iter(dashboard.profiles.values()))["ref"]
+            code = next(
+                (k for k, v in dashboard.profiles.items() if v["ref"] == ref), None
+            )
+            if not code:
+                return jsonify(error="Select the passport again before pasting."), 400
+            profile = dashboard.profiles[code]
             try:
                 rows = mfa.pasted_rows(data.get("text"))
-                if dashboard.history:
-                    latest = mfa.parse_date(dashboard.history["rows"][0][1])
+                if profile["history"]:
+                    latest = mfa.parse_date(profile["history"]["rows"][0][1])
                     if mfa.parse_date(rows[0][1]) < latest:
                         raise mfa.CheckError(
                             "The table is older than the saved status."
                         )
-                dashboard.history, _ = dashboard.store.record(
+                profile["history"], _ = dashboard.store.record(
                     code, rows, source="pasted"
                 )
-                dashboard.error = dashboard.outcome = ""
+                profile.update(error="", outcome="")
             except mfa.CheckError as exc:
                 return jsonify(error=str(exc)), 400
             except StorageError as exc:

@@ -16,6 +16,9 @@ ORIGIN = "http://127.0.0.1:8765"
 HEADERS = {"X-Tracker": "1", "Origin": ORIGIN}
 TICKET = "test-session-ticket"
 PASTED = "Статус\tДата\nЗаявку подано\t01.01.2025, 13:15:21"
+# Equal final digits exercise the opaque profile references instead of display labels.
+SECOND = "0020045"
+THIRD = "0030045"
 SAVED = Settings(
     passport_code="0012345",
     name="Test",
@@ -62,6 +65,8 @@ class DashboardTests(unittest.TestCase):
         for private in (
             TICKET,
             SAVED.passport_code,
+            SECOND,
+            THIRD,
             SAVED.email.password,
             SAVED.telegram.bot_token,
         ):
@@ -72,6 +77,179 @@ class DashboardTests(unittest.TestCase):
         while self.dashboard.busy and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertFalse(self.dashboard.busy)
+
+    def configure_queue(self):
+        self.authorize()
+        form = asdict(SAVED)
+        form["additional_passports"] = [
+            {"name": "Second", "passport_code": SECOND},
+            {"name": "Third", "passport_code": THIRD},
+        ]
+        response = self.post("/api/settings", form)
+        self.assertEqual(response.status_code, 200)
+        self.assert_private(response)
+        return response.json
+
+    def test_manual_queue_runs_in_order_and_continues_after_one_failure(self):
+        self.store.record(SECOND, [("Заявку подано", "01.01.2025")])
+        initial = self.configure_queue()
+        paused = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def check(settings, store, *, manual, ordinal):
+            if settings.passport_code == SECOND:
+                paused.set()
+                release.wait(5)
+                raise mfa.CheckError("Unavailable")
+            return store.record(
+                settings.passport_code, [("Документ готовий", f"0{ordinal}.01.2025")]
+            )
+
+        self.check.side_effect = check
+        # Clients cannot reclassify the manual route as a scheduled check.
+        response = self.post("/api/check", {"manual": False})
+        self.assertEqual(response.status_code, 202)
+        self.assert_private(response)
+        self.assertTrue(paused.wait(2))
+        during = self.state()
+        self.assertTrue(during["busy"])
+        self.assertEqual(during["active_index"], 1)
+        self.assertEqual(self.check.call_count, 2)
+        self.assertIsNone(during["passports"][2]["attempt"])
+        self.assertFalse(self.dashboard.start_check(manual=False))
+        release.set()
+        self.wait_until_idle()
+        final = self.state()
+        self.assertIsNone(final["active_index"])
+        self.assertEqual(
+            [call.args[0].passport_code for call in self.check.call_args_list],
+            [SAVED.passport_code, SECOND, THIRD],
+        )
+        self.assertEqual(
+            [call.kwargs for call in self.check.call_args_list],
+            [{"manual": True, "ordinal": i} for i in (1, 2, 3)],
+        )
+        self.assertTrue(
+            all(
+                not call.args[0].additional_passports
+                for call in self.check.call_args_list
+            )
+        )
+        first, second, third = final["passports"]
+        self.assertEqual(first["history"], final["history"])
+        self.assertEqual(first["history"]["rows"][0][1], "01.01.2025")
+        self.assertEqual(second["error"], "Unavailable")
+        self.assertEqual(second["history"], initial["passports"][1]["history"])
+        self.assertEqual(third["history"]["rows"][0][1], "03.01.2025")
+        self.assertFalse(first["error"] or third["error"])
+
+    def test_automatic_queue_sets_ordinals_and_respects_rate_limit(self):
+        self.configure_queue()
+        self.check.side_effect = [
+            ({"rows": []}, "First check"),
+            mfa.RateLimited("Slow down"),
+        ]
+        self.assertTrue(self.dashboard.start_check(manual=False))
+        self.wait_until_idle()
+        self.assertEqual(
+            [call.kwargs for call in self.check.call_args_list],
+            [{"manual": False, "ordinal": i} for i in (1, 2)],
+        )
+        primary, second, third = self.state()["passports"]
+        self.assertEqual(primary["outcome"], "First check")
+        self.assertEqual(second["error"], "Slow down")
+        self.assertIn("skipped", third["error"])
+        self.assertIsNone(third["attempt"])
+
+    def test_masked_settings_keep_identity_after_reordering_and_removing(self):
+        initial = self.configure_queue()
+        primary, second, third = initial["passports"]
+        self.assertEqual(
+            [profile["code_tail"] for profile in initial["passports"]], ["45"] * 3
+        )
+        self.assertEqual(len({profile["ref"] for profile in initial["passports"]}), 3)
+        form = initial["settings"]
+        extras = form["additional_passports"]
+        for item, profile in zip(extras, (second, third), strict=True):
+            self.assertNotIn("passport_code", item)
+            self.assertEqual(item["ref"], profile["ref"])
+        extras.reverse()
+        extras[0]["name"] = "Renamed"
+        reordered = self.post("/api/settings", form)
+        self.assertEqual(reordered.status_code, 200)
+        self.assert_private(reordered)
+        self.assertEqual(
+            [row["ref"] for row in reordered.json["passports"]],
+            [primary["ref"], third["ref"], second["ref"]],
+        )
+        self.assertEqual(
+            [
+                (p.name, p.passport_code)
+                for p in self.store.settings().additional_passports
+            ],
+            [("Renamed", THIRD), ("Second", SECOND)],
+        )
+        extras.pop(0)
+        saved = self.post("/api/settings", form)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json["passports"][1]["ref"], second["ref"])
+        self.assertEqual(
+            self.store.settings().additional_passports[0].passport_code, SECOND
+        )
+        self.assertNotIn(third["ref"], str(self.state()))
+        # An old tab cannot silently attach a removed passport to another row.
+        stale = {**form, "additional_passports": [{"ref": third["ref"], "name": "Old"}]}
+        self.assertEqual(self.post("/api/settings", stale).status_code, 400)
+        self.assertEqual(
+            self.post("/api/paste", {"ref": third["ref"], "text": PASTED}).status_code,
+            400,
+        )
+        self.assertFalse(self.store.history(SECOND))
+        # Legacy clients can omit the list. Only an explicit empty list clears it.
+        form.pop("additional_passports")
+        self.assertEqual(len(self.post("/api/settings", form).json["passports"]), 2)
+        single = self.post("/api/settings", {**form, "additional_passports": []})
+        self.assertEqual(
+            [row["ref"] for row in single.json["passports"]], [primary["ref"]]
+        )
+        self.assertEqual(self.store.settings().additional_passports, ())
+
+    def test_paste_only_updates_explicit_profile_even_when_tails_match(self):
+        initial = self.configure_queue()
+        second = initial["passports"][1]
+        for data in ({"text": PASTED}, {"text": PASTED, "ref": "missing"}):
+            self.assertEqual(self.post("/api/paste", data).status_code, 400)
+        response = self.post("/api/paste", {"ref": second["ref"], "text": PASTED})
+        self.assertEqual(response.status_code, 200)
+        self.assert_private(response)
+        self.assertEqual(
+            response.json["passports"][1]["history"], self.store.history(SECOND)
+        )
+        self.assertEqual(self.store.history(SECOND)["source"], "pasted")
+        self.assertFalse(self.store.history(SAVED.passport_code))
+        self.assertFalse(self.store.history(THIRD))
+        self.assertFalse(response.json["history"])
+        self.check.assert_not_called()
+
+    def test_reject_duplicate_or_expired_masked_entries_atomically(self):
+        initial = self.configure_queue()
+        saved = self.store.settings()
+        extras = initial["settings"]["additional_passports"]
+        for invalid in (
+            [extras[0], extras[0]],
+            [{"ref": "expired"}],
+            [{"ref": initial["passports"][0]["ref"]}],
+            [{"passport_code": SAVED.passport_code}],
+        ):
+            rejected = self.post(
+                "/api/settings",
+                {**initial["settings"], "additional_passports": invalid},
+            )
+            self.assertEqual(rejected.status_code, 400)
+            self.assert_private(rejected)
+            self.assertEqual(self.store.settings(), saved)
+        self.assertEqual(self.state()["passports"], initial["passports"])
 
     def test_shell_displays_without_a_session_and_contains_no_secrets(self):
         shell = self.client.get("/", base_url=ORIGIN)
@@ -284,7 +462,7 @@ class DashboardTests(unittest.TestCase):
         release = threading.Event()
         self.addCleanup(release.set)
 
-        def perform_check(settings, store):
+        def perform_check(settings, store, **kwargs):
             started.set()
             release.wait(5)
             return store.record(
@@ -307,10 +485,11 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(state["error"])
         self.assertIn("Заявку подано", str(state["history"]))
         self.check.assert_called_once()
+        self.assertEqual(self.check.call_args.kwargs, {"manual": True, "ordinal": None})
 
     def test_failure_keeps_last_success_and_allows_retry(self):
         self.authorize()
-        self.check.side_effect = lambda settings, store: store.record(
+        self.check.side_effect = lambda settings, store, **kwargs: store.record(
             settings.passport_code, [("Заявку подано", "01.01.2025")]
         )
         self.assertEqual(self.post("/api/check").status_code, 202)
@@ -329,7 +508,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_switching_numbers_does_not_show_another_applications_history(self):
         self.authorize()
-        self.check.side_effect = lambda settings, store: store.record(
+        self.check.side_effect = lambda settings, store, **kwargs: store.record(
             settings.passport_code, [("Заявку подано", "01.01.2025")]
         )
         self.assertEqual(self.post("/api/check").status_code, 202)

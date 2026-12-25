@@ -1,14 +1,15 @@
 # Ukraine Passport Checker
 
-Track a Ukrainian passport renewal from a local web dashboard. The app checks the [official Ministry of Foreign Affairs website](https://passport.mfa.gov.ua/).
+Track Ukrainian passport renewals from a local web dashboard. The app checks the [official Ministry of Foreign Affairs website](https://passport.mfa.gov.ua/).
 
 ## Start on Windows
 
-1. Install Google Chrome or Microsoft Edge if you need a browser.
+1. Use 64-bit Windows with [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Hidden checks use Chrome or Edge.
 2. Download [UkrainePassportChecker.exe](https://github.com/AlertX1978/ukraine-passport-checker/releases/latest/download/UkrainePassportChecker.exe) from the latest release.
 3. Open the executable. It starts a local server and opens your default browser.
 4. Select **Settings → Tracking**. Enter the seven-digit tracking number from the consulate receipt.
-5. Select **Save settings**, then **Check now**.
+5. Select **+ Add passport** for each additional receipt. Give each entry a recognizable name.
+6. Select **Save settings**, then **Check now** or **Check all**.
 
 You can also run the executable from the `dist` folder. The optional `install.bat` creates a desktop shortcut under your Windows account.
 
@@ -18,6 +19,10 @@ The dashboard listens on `127.0.0.1:8765`. Start it from the app to open an auth
 
 ## Tracking and notifications
 
+- The tracker checks each number in order. Select a passport to see its timeline and the last check result.
+- A failed check leaves other passports in the queue. A rate limit stops the remaining checks for that run.
+- Leave a saved tracking number blank to keep it. Remove additional entries in Settings to stop checking those numbers.
+- All passports share the same schedule and notification destinations. The dashboard keeps separate timelines.
 - The dashboard shows the official timeline with the newest entry first. It translates known statuses locally and retains the original Ukrainian text.
 - A failed check leaves the last successful timeline intact. The official site can reject automated checks or return a temporary outage.
 - Keep **Show browser during checks** on if the site blocks hidden browsers. Use **Official site** to verify any result manually.
@@ -33,7 +38,11 @@ Choose any combination under **Settings → Notifications**.
 | Email | Enter addresses, SMTP host, port, username and app password. Use port 465 for implicit TLS or 587 for STARTTLS. |
 | Telegram | Enter a bot token and a chat ID. Start a conversation with the bot first. |
 
-The first successful check establishes a baseline. Later changes trigger enabled alerts. Email and Telegram receive a generic message without passport details.
+With Telegram on, every successful manual check sends the latest status for that passport. Automatic checks send Telegram messages only when the latest status changes.
+The first automatic check establishes a baseline. An unchanged result, a failed check or a pasted table sends no automatic message.
+Telegram shows the tracker position for multiple passports, the latest known stage, its date and the check time.
+Telegram omits names and tracking numbers. For unfamiliar status text, the message directs you to the dashboard.
+Email and dashboard alerts report timeline changes. Email messages contain no passport details.
 The dashboard reports delivery failures. It does not retry the same notification automatically.
 
 **Check for app updates** compares your version with the latest GitHub release. Stop the tracker before replacing the executable.
@@ -52,10 +61,12 @@ Use Python 3.11 or later and an installed browser. Run these commands in PowerSh
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe build_exe.py --browser-only
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe gui_app.py
 ```
 
+The browser build uses the Windows .NET Framework compiler. It downloads the [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33) and verifies the package checksum.
 The tests use synthetic data and local pages. They never submit tracking numbers or send notifications.
 Run `build_executable.bat` on Windows to rebuild the single-file app. The build checks the archive before replacing the executable.
 

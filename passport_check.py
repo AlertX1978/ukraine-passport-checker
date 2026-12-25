@@ -9,7 +9,7 @@ import smtplib
 import ssl
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -18,12 +18,33 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import mfa
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 RELEASES = "https://github.com/AlertX1978/ukraine-passport-checker/releases/latest"
 CHANGE_MESSAGE = (
     "The Ukrainian passport service reported a change. "
     "Open Ukraine Passport Checker to review it."
 )
+# Only send known official labels. An unfamiliar row might contain personal data.
+TELEGRAM_STATUSES = {
+    uk.casefold(): (uk, en)
+    for uk, en in (
+        ("Заявку подано", "Application submitted"),
+        ("Заяву подано", "Application submitted"),
+        ("Дані відправлено на перевірку", "Sent for verification"),
+        ("Дані надіслано на перевірку", "Sent for verification"),
+        ("Дані відправлено на персоналізацію", "Sent for personalization"),
+        ("Дані надіслано на персоналізацію", "Sent for personalization"),
+        ("Документ виготовлено", "Passport produced"),
+        ("Документ готовий", "Document ready"),
+        ("Документ готовий до видачі", "Ready for issuance"),
+        ("Документ прибув до ЗДУ", "Arrived at the diplomatic mission"),
+        ("Документ видано", "Passport issued"),
+    )
+}
+
+
+def _status_key(status: str) -> str:
+    return " ".join(status.split()).casefold().rstrip(".")
 
 
 def available_update() -> str | None:
@@ -66,9 +87,15 @@ class Telegram:
 
 
 @dataclass(frozen=True)
+class Passport:
+    name: str = field(repr=False)
+    passport_code: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class Settings:
     passport_code: str = field(default="", repr=False)
-    name: str = ""
+    name: str = field(default="", repr=False)
     check_interval_seconds: int = 1800
     timeout: int = 30
     automatic: bool = False
@@ -76,6 +103,12 @@ class Settings:
     email: Email = field(default_factory=Email)
     in_app: bool = True
     telegram: Telegram = field(default_factory=Telegram)
+    additional_passports: tuple[Passport, ...] = ()
+
+    @property
+    def passports(self) -> tuple[Passport, ...]:
+        primary = Passport(self.name, self.passport_code)
+        return (primary, *self.additional_passports) if self.passport_code else ()
 
     @classmethod
     def parse(cls, data: dict) -> Settings:
@@ -101,12 +134,24 @@ class Settings:
                 raise ValueError(f"Enter {label} between {low} and {high}.")
             return int(value)
 
-        code = text(data, "passport_code")
-        if not re.fullmatch(r"[0-9]{7}", code):
-            raise ValueError("Enter the seven digits from the tracking slip.")
-        name = text(data, "name")
-        if len(name) > 42:
-            raise ValueError("Use up to 42 characters for the display name.")
+        additional = data.get("additional_passports", ())
+        if not isinstance(additional, (list, tuple)):
+            raise ValueError("Check the additional passports list.")
+        codes = set()
+        passports = []
+        for item in (data, *additional):
+            if not isinstance(item, dict):
+                raise ValueError("Check each passport in the list.")
+            code = text(item, "passport_code")
+            if not re.fullmatch(r"[0-9]{7}", code):
+                raise ValueError("Enter the seven digits from the tracking slip.")
+            if code in codes:
+                raise ValueError("Enter each tracking number only once.")
+            codes.add(code)
+            name = text(item, "name")
+            if len(name) > 42:
+                raise ValueError("Use up to 42 characters for the display name.")
+            passports.append(Passport(name, code))
         interval = number(
             data.get("check_interval_seconds", 1800),
             "an interval in seconds",
@@ -143,8 +188,8 @@ class Settings:
             if not re.fullmatch(r"-?[1-9][0-9]*|@[a-zA-Z0-9_]+", telegram.chat_id):
                 raise ValueError("Enter a Telegram chat ID or @channel name.")
         return cls(
-            code,
-            name,
+            passports[0].passport_code,
+            passports[0].name,
             interval,
             timeout,
             data.get("automatic") is True,
@@ -152,6 +197,7 @@ class Settings:
             email,
             data.get("in_app", True) is True,
             telegram,
+            tuple(passports[1:]),
         )
 
 
@@ -248,7 +294,14 @@ class Store:
             else "No change"
         )
         now = datetime.now().astimezone().isoformat(timespec="seconds")
-        entry = {"rows": clean, "checked": now, "outcome": outcome, "source": source}
+        entry = {
+            "rows": clean,
+            "checked": now,
+            "outcome": outcome,
+            "source": source,
+            "latest_changed": bool(before)
+            and _status_key(clean[0][0]) != _status_key(before[0][0]),
+        }
         histories[code] = entry
         self._write("history", histories)
         return entry, outcome
@@ -280,13 +333,45 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def send_telegram(telegram: Telegram):
-    """Post a generic message to Telegram. Never log or expose the request URL."""
+def _telegram_message(entry: dict, *, manual: bool, ordinal: int | None = None) -> str:
+    status, date = entry["rows"][0]
+    labels = TELEGRAM_STATUSES.get(_status_key(status))
+    summary = (
+        "\n".join(labels) if labels else "Open the dashboard to read the latest status."
+    )
+    title = "Manual check" if manual else "Status changed"
+    if ordinal is not None:
+        if type(ordinal) is not int or ordinal < 1:
+            raise ValueError("Use a positive tracker position.")
+        title += f" · Tracker #{ordinal}"
+    status_date = mfa.parse_date(date).strftime(
+        "%d %b %Y, %H:%M:%S" if ":" in date else "%d %b %Y"
+    )
+    checked = datetime.fromisoformat(entry["checked"]).isoformat(
+        sep=" ", timespec="seconds"
+    )
+    return (
+        f"Ukraine Passport Checker · {title}\n"
+        f"{summary}\n"
+        f"Status date · {status_date}\n"
+        f"Checked · {checked}"
+    )
+
+
+def send_telegram(
+    telegram: Telegram, entry: dict, *, manual: bool, ordinal: int | None = None
+):
+    """Send only the latest status. Never log or expose the request URL."""
+    if not telegram.enabled or entry.get("source") != "website":
+        return
     try:
         request = Request(
             f"https://api.telegram.org/bot{telegram.bot_token}/sendMessage",
             data=urlencode(
-                {"chat_id": telegram.chat_id, "text": CHANGE_MESSAGE}
+                {
+                    "chat_id": telegram.chat_id,
+                    "text": _telegram_message(entry, manual=manual, ordinal=ordinal),
+                }
             ).encode(),
         )
         with build_opener(_NoRedirect()).open(request, timeout=15) as response:
@@ -298,24 +383,29 @@ def send_telegram(telegram: Telegram):
     raise RuntimeError("Telegram could not send the notification.")
 
 
-def run_single_check(settings: Settings, store: Store) -> tuple[dict, str]:
+def run_single_check(
+    settings: Settings,
+    store: Store,
+    *,
+    manual: bool = False,
+    ordinal: int | None = None,
+) -> tuple[dict, str]:
     rows = mfa.check_status(
         settings.passport_code, settings.timeout, visible=settings.visible
     )
     entry, outcome = store.record(settings.passport_code, rows)
-    if outcome == "Status changed":
-        for name, channel, send in (
-            ("Email", settings.email, send_email),
-            ("Telegram", settings.telegram, send_telegram),
-        ):
-            if not channel.enabled:
-                continue
-            try:
-                send(channel)
-                outcome += f" · {name} sent"
-            except Exception:
-                # Keep the recorded status and try other channels independently.
-                outcome += f" · {name} failed. Review {name.lower()} settings."
+    if settings.email.enabled and outcome == "Status changed":
+        try:
+            send_email(settings.email)
+            outcome += " · Email sent"
+        except Exception:
+            outcome += " · Email failed. Review email settings."
+    if settings.telegram.enabled and (manual or entry["latest_changed"]):
+        try:
+            send_telegram(settings.telegram, entry, manual=manual, ordinal=ordinal)
+            outcome += " · Telegram sent"
+        except Exception:
+            outcome += " · Telegram failed. Review Telegram settings."
     return entry, outcome
 
 
@@ -327,12 +417,27 @@ def main():
             settings = store.settings()
             if not settings.passport_code:
                 raise ValueError("Save your tracking number in the dashboard first.")
-            entry, message = run_single_check(settings, store)
-            print(entry["checked"], message)
-            for status, date in entry["rows"]:
-                print(date, status)
-        except mfa.CheckError as exc:
-            print(exc)
+            for position, profile in enumerate(settings.passports, 1):
+                ordinal = position if settings.additional_passports else None
+                if ordinal is not None:
+                    print(f"Tracker #{ordinal}")
+                current = replace(
+                    settings,
+                    passport_code=profile.passport_code,
+                    name=profile.name,
+                    additional_passports=(),
+                )
+                try:
+                    entry, message = run_single_check(current, store, ordinal=ordinal)
+                except mfa.RateLimited as exc:
+                    print(exc)
+                    break
+                except mfa.CheckError as exc:
+                    print(exc)
+                    continue
+                print(entry["checked"], message)
+                for status, date in entry["rows"]:
+                    print(date, status)
         except (StorageError, ValueError) as exc:
             raise SystemExit(str(exc)) from None
         time.sleep(settings.check_interval_seconds)

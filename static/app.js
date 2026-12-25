@@ -21,6 +21,7 @@ const duration = seconds => seconds % 3600 === 0 ? seconds / 3600 + " hr"
   : seconds % 60 === 0 ? seconds / 60 + " min" : seconds + " sec";
 
 let state, pollTimer, toastTimer, stopped = false, generation = 0;
+let selectedRef, pasteRef, settingsRef, lastTimeline;
 async function api(path, data) {
   const response = await fetch("/api/" + path, data === undefined ? {} : {
     method: "POST",
@@ -61,31 +62,94 @@ function historyRows(rows) {
   }
 }
 
-function render(value) {
+function selectedPassport() {
+  const list = state.passports;
+  return list.find(item => item.ref === selectedRef) || list[0];
+}
+function renderPassports(list, active) {
+  const container = $("passportList");
+  container.hidden = list.length < 2;
+  if (container.hidden) return;
+  if (container.childElementCount !== list.length) {
+    container.replaceChildren();
+    for (const _ of list) {
+      const option = document.createElement("button");
+      option.append(document.createElement("strong"),document.createElement("small"));
+      container.append(option);
+    }
+  }
+  list.forEach((item,index)=>{
+    const button = container.children[index];
+    const current = state.busy && active === index;
+    const queued = state.busy && active < index;
+    const problem = item.error || item.outcome.includes("failed");
+    const flag = current ? "Checking" : queued ? "Waiting" : item.error ? (item.attempt ? "Check failed" : "Skipped") :
+      problem ? "Alert failed" : item.history.source === "pasted" ? "Pasted" :
+      item.outcome.startsWith("Status changed") && state.settings.in_app ? "Changed" :
+      item.outcome ? "Checked" : item.history.checked ? "Saved" : "No checks";
+    button.classList.toggle("issue", !current && !queued && !!problem);
+    button.classList.toggle("checking", current);
+    button.setAttribute("aria-pressed", String(item.ref === selectedRef));
+    button.firstElementChild.textContent = item.name ? "#"+(index+1)+"  "+item.name : "Tracker #"+(index+1);
+    button.lastElementChild.textContent = "•••••"+item.code_tail+"  ·  "+flag;
+    button.onclick = () => {selectedRef = item.ref; render(state);};
+  });
+}
+function queueResult(list) {
+  const completed = list.filter(p => !p.error && p.outcome).length;
+  const sent = list.filter(p => p.outcome.includes("Telegram sent")).length;
+  const failed = list.filter(p => p.outcome.includes("failed")).length;
+  const details = [completed+" of "+list.length+" checks succeeded"];
+  if (sent) details.push("Telegram sent for "+sent);
+  if (failed) details.push("Alerts failed for "+failed);
+  return details.join(" · ");
+}
+function render(value, manual = false) {
   const previous = state;
   state = value;
-  const {settings:s,history:h,error,busy,attempt,next_check,outcome} = state;
+  const {settings:s,busy,next_check} = state;
+  const list = state.passports;
+  const multi = list.length > 1;
+  const active = state.active_index ?? 0;
+  const profile = selectedPassport();
+  selectedRef = profile.ref;
+  const {name,code_tail:tail,history:h,error,attempt,outcome} = profile;
+  const index = list.indexOf(profile);
+  const checking = busy && index === active;
+  const waiting = busy && index > active;
+  const pending = checking || waiting;
+  renderPassports(list, active);
   const rows = h.rows || [];
   display("blocked",false);
   display("dashboard",true);
   document.querySelectorAll("[data-settings]").forEach(el => el.disabled = busy);
-  text("title", s.name ? s.name + "’s passport" : "Passport renewal");
-  text("tracking", s.code_tail ? "Tracking no. •••••" + s.code_tail : "No tracking number");
+  text("title", name ? name + "’s passport" : multi ? "Tracker #"+(index+1) : "Passport renewal");
+  text("tracking", tail ? "Tracking no. •••••" + tail : "No tracking number");
   const action = $("check");
   action.disabled = busy;
   $("stop").disabled = busy;
-  action.querySelector("span").textContent = busy ? "Checking…" : s.code_tail ? "Check now" : "Set up tracking";
+  action.querySelector("span").textContent = busy ?
+    (multi ? "Checking "+(active+1)+" of "+list.length : "Checking…") :
+    multi ? "Check all" : tail ? "Check now" : "Set up tracking";
   action.classList.toggle("spinning", busy);
   const latest = rows[0]?.[0];
-  text("status", latest ? english(latest) : !s.code_tail ? "Set up your tracker" :
-       busy ? "Checking passport status…" : error ? "Status unavailable" : "Ready for the first check");
+  const checkFailed = !pending && !!error;
+  const current = !pending && !error && attempt && outcome;
+  text("sourceLabel", !latest ? "Passport renewal" : h.source === "pasted" ? "Pasted status" :
+       current ? "Current status" : "Last confirmed status");
+  text("status", latest ? english(latest) : !tail ? "Set up your tracker" :
+       checking ? "Checking passport status…" : waiting ? "Waiting to check" :
+       error ? "Status unavailable" : "Ready for the first check");
   text("original", latest ? (english(latest) === latest ? rows[0][1] : latest) :
-       !s.code_tail ? "Add the seven digits from your consulate receipt in Settings." :
-       busy ? "Waiting for the Ukrainian Ministry of Foreign Affairs." :
+       !tail ? "Add the seven digits from your consulate receipt in Settings." :
+       checking ? "Waiting for the Ukrainian Ministry of Foreign Affairs." :
+       waiting ? "The tracker checks one passport at a time." :
        error ? "The official site did not return a passport status." :
        "Check your renewal with the Ukrainian Ministry of Foreign Affairs.");
-  $("paste").disabled = busy || !s.code_tail;
+  $("paste").disabled = $("pasteAfterFailure").disabled = busy || !tail;
+  display("paste", !checkFailed);
   text("last", h.checked ? (h.source === "pasted" ? "Pasted timeline  ·  " : "Last successful check  ·  ")+dateTime(h.checked) :
+       checkFailed ? "No successful checks yet" :
        attempt ? "Last attempt  ·  "+dateTime(attempt) : "No checks yet");
   text("interval", s.automatic ? "Every "+duration(s.check_interval_seconds) : "Off");
   text("schedule", !s.automatic ? "Manual checks only" : busy ? "Checking now" :
@@ -97,13 +161,27 @@ function render(value) {
   text("version", "v"+state.version);
   const failed = outcome.includes("failed");
   const changed = outcome.startsWith("Status changed");
-  const note = error || (failed || (changed && s.in_app) ? outcome : "");
+  const note = pending ? "" : error || (failed || (changed && s.in_app) ? outcome : "");
   if (busy || note) display("toast",false);
   text("notice",note);
-  $("notice").classList.toggle("warning", !!error || failed);
-  display("notice",!!note);
-  if (previous?.busy && !busy && !note && outcome && !changed) notify(outcome==="First check"?"First check complete":"Check complete. No change.");
-  if (!previous || previous.history.checked !== h.checked || JSON.stringify(previous.history.rows)!==JSON.stringify(h.rows)) historyRows(rows);
+  text("failedAttempt", checkFailed && attempt ? "Check failed  ·  "+dateTime(attempt) : "");
+  display("failedAttempt", checkFailed && attempt);
+  display("recovery", checkFailed && tail);
+  $("feedback").classList.toggle("warning", checkFailed || failed);
+  display("feedback",!!note);
+  if ((manual || previous?.busy) && !busy) {
+    if (multi) notify(queueResult(list));
+    else if (!note && outcome && !changed) {
+      const detail = outcome.startsWith("First check") ? "First check complete" : "No change";
+      notify(outcome.includes("Telegram sent") ? detail+" · Telegram sent" : detail);
+    }
+  }
+  const timeline = JSON.stringify([selectedRef,rows]);
+  if (timeline !== lastTimeline) {
+    historyRows(rows);
+    $("timeline").scrollTop = 0;
+    lastTimeline = timeline;
+  }
 }
 
 function schedulePoll() {
@@ -131,7 +209,7 @@ $("check").onclick = async () => {
   if (!state.settings.code_tail) return openSettings("tracking");
   $("check").disabled=true;
   generation++;
-  try { render(await api("check",{})); }
+  try { render(await api("check",{}), true); }
   catch (e) { notify(e.message); $("check").disabled=false; }
   schedulePoll();
 };
@@ -141,8 +219,12 @@ function switchTab(tab) {
   display("notificationsTab",tab==="notifications");
   document.querySelectorAll("[data-tab]").forEach(el => el.setAttribute("aria-pressed",String(el.dataset.tab===tab)));
 }
-$("paste").onclick=()=>{
-  text("tail",state.settings.code_tail);
+$("paste").onclick=$("pasteAfterFailure").onclick=()=>{
+  const profile = selectedPassport();
+  const list = state.passports;
+  pasteRef = profile.ref;
+  const label = list.length > 1 ? "Tracker #"+(list.indexOf(profile)+1) : "the number";
+  text("tail",label+" ending in "+profile.code_tail);
   display("pasteError",false);
   $("pasteDialog").showModal();
 };
@@ -151,7 +233,7 @@ $("saveRows").onclick=async ()=>{
   $("saveRows").disabled=true;
   generation++;
   try {
-    render(await api("paste",{text:$("rows").value}));
+    render(await api("paste",{text:$("rows").value,ref:pasteRef}));
     $("pasteDialog").close();
     notify("Pasted timeline saved.");
   } catch(e) {display("pasteError",true); text("pasteError",e.message);}
@@ -163,10 +245,42 @@ function toggleChannels() {
     $(id).querySelectorAll("input").forEach(input => input.disabled = !fields[key].checked);
   }
 }
+function numberRows() {
+  Array.from($("additionalPassports").children).forEach((row,i)=>{
+    const number = i+2;
+    row.querySelector("h3").textContent = "Tracker #"+number;
+    row.querySelector("button").setAttribute("aria-label","Remove tracker #"+number);
+  });
+}
+function addPassport(item = {}) {
+  const row = $("extraPassport").content.firstElementChild.cloneNode(true);
+  if (item.ref) row.dataset.ref = item.ref;
+  row.querySelector(".extra-name").value = item.name || "";
+  const code = row.querySelector(".extra-code");
+  code.value = item.passport_code || "";
+  code.placeholder = item.code_tail ? "•••••"+item.code_tail : "7 digits";
+  row.querySelector("button").onclick = () => {
+    row.remove();
+    numberRows();
+    display("formError",false);
+    $("addPassport").focus();
+  };
+  $("additionalPassports").append(row);
+  return row;
+}
+$("addPassport").onclick = () => {
+  const row = addPassport();
+  numberRows();
+  row.querySelector(".extra-name").focus();
+  row.scrollIntoView({block:"nearest"});
+};
 function fill(s) {
   fields.name.value=s.name || "";
   fields.passport_code.value=s.passport_code || "";
   fields.passport_code.placeholder=s.code_tail?"•••••"+s.code_tail:"7 digits";
+  $("additionalPassports").replaceChildren();
+  (s.additional_passports || []).forEach(addPassport);
+  numberRows();
   fields.minutes.value=(s.check_interval_seconds ?? 1800)/60;
   fields.timeout.value=s.timeout ?? 30;
   fields.automatic.checked=s.automatic===true;
@@ -185,6 +299,7 @@ function fill(s) {
 }
 function openSettings(tab) {
   if (!state || state.busy || stopped) return;
+  settingsRef = state.passports[0].ref;
   fill(state.settings);
   switchTab(tab);
   display("formError",false);
@@ -193,7 +308,10 @@ function openSettings(tab) {
 document.querySelectorAll("[data-tab]").forEach(el=>el.onclick=()=>switchTab(el.dataset.tab));
 document.querySelectorAll("[data-settings]").forEach(el=>el.onclick=()=>openSettings(el.dataset.settings));
 document.querySelectorAll("[data-close]").forEach(el=>el.onclick=()=>el.closest("dialog").close());
-$("settings").addEventListener("close", ()=>$("form").reset());
+$("settings").addEventListener("close", ()=>{
+  $("form").reset();
+  $("additionalPassports").replaceChildren();
+});
 fields.email_enabled.onchange=fields.telegram_enabled.onchange=toggleChannels;
 function problem(message) {
   display("formError",true);
@@ -206,9 +324,12 @@ $("file").onchange=async e=>{
   if (!file) return;
   try {
     const data = JSON.parse((await file.text()).replace(/^\uFEFF/,""));
-    if (!/^[0-9]{7}$/.test(data.passport_code)) throw new Error();
+    const validCode = item => typeof item?.passport_code==="string" && /^[0-9]{7}$/.test(item.passport_code);
+    const extra = data.additional_passports ?? [];
+    if (!validCode(data) || !Array.isArray(extra) || !extra.every(validCode)) throw new Error();
     // Imports never enable a network action silently.
-    fill({...data,automatic:false,email:{...data.email,enabled:false},telegram:{...data.telegram,enabled:false}});
+    fill({...data,additional_passports:extra.map(({name,passport_code})=>({name,passport_code})),
+          automatic:false,email:{...data.email,enabled:false},telegram:{...data.telegram,enabled:false}});
     display("formError",false);
     notify("Review both tabs before saving. Automatic checks and external alerts are off.");
   } catch {problem("Choose a JSON settings file with a seven-digit tracking number.");}
@@ -220,7 +341,11 @@ $("form").onsubmit=async e=>{
   const read=key=>fields[key].value.trim();
   const enabled=key=>fields[key].checked;
   const payload={
-    name:read("name"), passport_code:read("passport_code"),
+    name:read("name"), passport_code:read("passport_code"), ref:settingsRef,
+    additional_passports:Array.from($("additionalPassports").children,row=>({
+      ref:row.dataset.ref, name:row.querySelector(".extra-name").value.trim(),
+      passport_code:row.querySelector(".extra-code").value.trim()
+    })),
     timeout:read("timeout"),check_interval_seconds:Math.round(Number(read("minutes"))*60),
     automatic:enabled("automatic"),visible:enabled("visible"),in_app:enabled("in_app"),
     email:{enabled:enabled("email_enabled"),sender:read("sender"),recipient:read("recipient"),
@@ -233,7 +358,10 @@ $("form").onsubmit=async e=>{
     render(await api("settings",payload));
     $("settings").close();
     notify("Settings saved on this PC.");
-  } catch (e) {problem(e.message);}
+  } catch (e) {
+    if (/tracking|passport|tracker|profile|seven digits|display name/i.test(e.message)) switchTab("tracking");
+    problem(e.message);
+  }
   finally { $("save").disabled=false; schedulePoll(); }
 };
 

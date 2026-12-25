@@ -34,20 +34,30 @@
   </header>
 
   <main class="wrap" id="dashboard" hidden>
+    <div id="passportList" role="group" aria-label="Tracked passports" hidden></div>
     <div class="intro">
       <div><h1 id="title">Passport renewal</h1><p class="sub"><span class="flag"></span>Ukraine <span class="dot">·</span> <span id="tracking"></span></p></div>
-      <button class="primary" id="check"><svg><use href="#refresh"/></svg><span>Check now</span></button>
+      <button class="primary" id="check"><svg><use href="#refresh"/></svg><span aria-live="polite">Check now</span></button>
     </div>
     <section class="hero">
       <div class="summary">
-        <div class="eyebrow"><span></span>Current status</div>
+        <div class="eyebrow"><span></span><strong id="sourceLabel">Passport renewal</strong></div>
         <h2 id="status"></h2>
         <p id="original" lang="uk"></p>
         <p class="last"><svg><use href="#clock"/></svg><span id="last"></span></p>
       </div>
       <img src="/static/passport.svg" alt="">
     </section>
-    <div id="notice" role="status" hidden></div>
+    <div id="feedback" hidden>
+      <div role="status">
+        <strong id="failedAttempt" hidden></strong>
+        <p id="notice"></p>
+      </div>
+      <div id="recovery" hidden>
+        <a class="link" href="https://passport.mfa.gov.ua/" target="_blank" rel="noreferrer">Official site <svg><use href="#external"/></svg></a>
+        <button class="link" id="pasteAfterFailure">Paste status</button>
+      </div>
+    </div>
     <div class="columns">
       <section class="panel history">
         <div class="panel-title"><h2><svg><use href="#history"/></svg>Status history</h2><button class="link" id="paste">Paste status</button></div>
@@ -86,11 +96,14 @@
       <div class="tabs"><button type="button" data-tab="tracking">Tracking</button><button type="button" data-tab="notifications">Notifications</button></div>
       <div class="settings-scroll">
         <section id="trackingTab">
+          <h3 class="passport-heading">Tracker #1</h3>
           <div class="fields">
             <label>Display name<input name="name" maxlength="42" placeholder="Optional"></label>
             <label>Tracking number<input name="passport_code" type="password" maxlength="7" inputmode="numeric" autocomplete="new-password"></label>
           </div>
-          <p class="help">Enter the seven digits on the consulate receipt. Leave the field blank to keep your saved number.</p>
+          <div id="additionalPassports"></div>
+          <button type="button" class="link" id="addPassport">+ Add passport</button>
+          <p class="help">Enter the seven digits on each receipt. Leave saved numbers blank to keep them. The tracker checks passports in order.</p>
           <label class="toggle">Automatic checks<input type="checkbox" name="automatic" role="switch"></label>
           <p class="help">Checks continue while the local tracker runs, even if you close this tab.</p>
           <div class="fields">
@@ -102,7 +115,7 @@
           <button type="button" class="link" id="import">Import JSON settings</button><input type="file" id="file" accept=".json" hidden>
         </section>
         <section id="notificationsTab" hidden>
-          <p class="help">Choose any combination. Alerts start when a later check finds a change.</p>
+          <p class="help">Choose any combination. Dashboard and email alerts report status changes only.</p>
           <label class="toggle"><svg><use href="#screen"/></svg>Dashboard<input type="checkbox" name="in_app" role="switch"></label>
           <label class="toggle"><svg><use href="#mail"/></svg>Email<input type="checkbox" name="email_enabled" role="switch"></label>
           <div class="fields" id="mailFields">
@@ -113,22 +126,32 @@
             <label>Username<input name="username" autocomplete="off"></label>
             <label>App password<input type="password" name="password" autocomplete="new-password"></label>
           </div>
-          <label class="toggle"><svg><use href="#send"/></svg>Telegram<input type="checkbox" name="telegram_enabled" role="switch"></label>
+          <label class="toggle"><svg><use href="#send"/></svg>Telegram<input type="checkbox" name="telegram_enabled" role="switch" aria-describedby="telegramHelp"></label>
+          <p class="help" id="telegramHelp">Telegram reports every successful manual check. Automatic checks send a message only when the status changes. Messages identify multiple passports by tracker number.</p>
           <div class="fields" id="botFields">
             <label>Bot token<input type="password" name="bot_token" autocomplete="new-password"></label>
             <label>Chat ID<input name="chat_id" autocomplete="off"></label>
           </div>
-          <p class="help">Email and Telegram alerts omit your name, tracking number and status details.</p>
+          <p class="help">Email and Telegram alerts omit your name and tracking number.</p>
         </section>
       </div>
       <p id="formError" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button class="primary" id="save">Save settings</button></div>
     </form>
   </dialog>
+  <template id="extraPassport">
+    <section class="extra-passport">
+      <div class="passport-heading"><h3></h3><button type="button" class="link">Remove</button></div>
+      <div class="fields">
+        <label>Display name<input class="extra-name" maxlength="42" placeholder="Optional"></label>
+        <label>Tracking number<input class="extra-code" type="password" maxlength="7" inputmode="numeric" autocomplete="new-password"></label>
+      </div>
+    </section>
+  </template>
   <dialog id="pasteDialog" aria-labelledby="pasteTitle">
     <div class="dialog-head"><h2 id="pasteTitle">Paste status history</h2></div>
     <div class="settings-scroll">
-      <p class="help">Open the <a class="link" href="https://passport.mfa.gov.ua/" target="_blank" rel="noreferrer">official site</a> and check the number ending in <b id="tail"></b>.</p>
+      <p class="help">Open the <a class="link" href="https://passport.mfa.gov.ua/" target="_blank" rel="noreferrer">official site</a> and check <b id="tail"></b>.</p>
       <label>Copy and paste the complete status and date table.
         <textarea id="rows" rows="6" maxlength="9000" placeholder="Статус    Дата"></textarea>
       </label>

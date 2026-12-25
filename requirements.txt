@@ -1,8 +1,4 @@
-undetected-chromedriver>=3.5.0
-selenium>=4.0.0
-beautifulsoup4>=4.12.0
-flask>=2.3.0
-flask-cors>=4.0.0
-requests>=2.31.0
-pyinstaller>=6.0.0
-setuptools>=68.0.0
+playwright>=1.59,<2
+pywin32>=306; sys_platform == "win32"
+Flask>=3.1,<4
+pyinstaller>=6.15,<7

@@ -50,3 +50,12 @@ Thumbs.db
 
 # Chrome driver
 chromedriver*
+
+# Local analysis, tests and private state
+graphify-out/
+.ruff_cache/
+.pytest_cache/
+.playwright-mcp/
+*.dpapi
+*.state
+*.tmp

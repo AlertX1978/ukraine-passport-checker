@@ -1,25 +1,22 @@
 @echo off
 setlocal
-pushd "%~dp0"
-
-echo.
-echo ================================================
-echo    Ukraine Passport Checker - Starting GUI
-echo ================================================
-echo.
+pushd "%~dp0" || exit /b 1
 
 if exist ".venv\Scripts\python.exe" (
-  echo Using virtual environment Python...
-  ".venv\Scripts\python.exe" gui_app.py
+    ".venv\Scripts\python.exe" gui_app.py
 ) else (
-  echo Virtual environment not found - using system Python...
-  echo If this fails, please run: python -m venv .venv
-  py -3 gui_app.py
+    where py >nul 2>nul
+    if errorlevel 1 (
+        python gui_app.py
+    ) else (
+        py -3 gui_app.py
+    )
 )
-
-echo.
-echo GUI has been closed.
-pause
-
+if errorlevel 1 (
+    echo Startup failed. Check Python and the installed requirements.
+    popd
+    pause
+    exit /b 1
+)
 popd
-endlocal
+exit /b 0

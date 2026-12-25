@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Passport Tracker · Ukraine</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+    <symbol id="book" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="10" r="4"/><path d="M8 10h8m-4-4q-3 4 0 8 3-4 0-8M9 18h6"/></symbol>
+    <symbol id="cog" viewBox="0 0 24 24"><path d="M10 2h4l.8 2.8 2.1 1.3 2.9-.6 2 3.5-2 2.2v2.1l2 2-2 3.5-3-.7-2 1.1L14 22h-4l-.8-2.8-2-1.1-3 .7-2-3.5 2-2v-2.1L2.2 9l2-3.5 2.9.6 2.1-1.3z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 9a8.5 8.5 0 0 1 15.6-2l.4 3M4 14l.4 3A8.5 8.5 0 0 0 20 15"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M8 16 20 4M8 4h12v12"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h6m3-4v5l3 2"/></symbol>
+    <symbol id="bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8M10 20q2 3 4 0"/></symbol>
+    <symbol id="mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="m2 11 20-8-4 18-7-6-4 3v-5zm5 2 9-5-5 7"/></symbol>
+    <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></symbol>
+    <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10m-5-7a9 9 0 1 0 10 0"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6zM8 12l3 3 5-6"/></symbol>
+  </svg>
+
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><span class="mark"><svg><use href="#book"/></svg></span>Passport Tracker</div>
+      <div class="actions"><a href="https://passport.mfa.gov.ua/" target="_blank" rel="noreferrer">Official site <svg><use href="#external"/></svg></a>
+      <button class="secondary" data-settings="tracking"><svg><use href="#cog"/></svg>Settings</button></div>
+    </div>
+  </header>
+
+  <main class="wrap" id="dashboard" hidden>
+    <div class="intro">
+      <div><h1 id="title">Passport renewal</h1><p class="sub"><span class="flag"></span>Ukraine <span class="dot">·</span> <span id="tracking"></span></p></div>
+      <button class="primary" id="check"><svg><use href="#refresh"/></svg><span>Check now</span></button>
+    </div>
+    <section class="hero">
+      <div class="summary">
+        <div class="eyebrow"><span></span>Current status</div>
+        <h2 id="status"></h2>
+        <p id="original" lang="uk"></p>
+        <p class="last"><svg><use href="#clock"/></svg><span id="last"></span></p>
+      </div>
+      <img src="/static/passport.svg" alt="">
+    </section>
+    <div id="notice" role="status" hidden></div>
+    <div class="columns">
+      <section class="panel history">
+        <div class="panel-title"><h2><svg><use href="#history"/></svg>Status history</h2><button class="link" id="paste">Paste status</button></div>
+        <ol id="timeline"></ol>
+        <div id="empty">
+          <span class="empty-icon"><svg><use href="#history"/></svg></span>
+          <h3>No updates yet</h3>
+          <p>Your first successful check will show<br>the official timeline here.</p>
+        </div>
+      </section>
+      <div class="side">
+        <section class="panel">
+          <div class="panel-title"><h2><svg><use href="#clock"/></svg>Automatic checks</h2><button class="link" data-settings="tracking">Edit</button></div>
+          <div class="auto"><strong id="interval"></strong><span id="schedule"></span></div>
+        </section>
+        <section class="panel">
+          <div class="panel-title"><h2><svg><use href="#bell"/></svg>Notifications</h2><button class="link" data-settings="notifications">Manage</button></div>
+          <ul class="channels">
+            <li><svg><use href="#screen"/></svg>Dashboard <span id="inApp"></span></li>
+            <li><svg><use href="#mail"/></svg>Email <span id="email"></span></li>
+            <li><svg><use href="#send"/></svg>Telegram <span id="telegram"></span></li>
+          </ul>
+        </section>
+      </div>
+    </div>
+    <footer>
+      <div><svg><use href="#shield"/></svg>Local dashboard <span id="version"></span></div>
+      <button class="link" id="update">Check for app updates</button>
+      <button class="link" id="stop"><svg><use href="#power"/></svg>Stop tracker</button>
+    </footer>
+  </main>
+  <section class="wrap panel blocked" id="blocked"><h2>Opening your dashboard…</h2><p></p></section>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="form" autocomplete="off" method="post">
+      <div class="dialog-head"><h2 id="settings-title">Settings</h2><button type="button" class="icon" data-close aria-label="Close settings"><svg><use href="#close"/></svg></button></div>
+      <div class="tabs"><button type="button" data-tab="tracking">Tracking</button><button type="button" data-tab="notifications">Notifications</button></div>
+      <div class="settings-scroll">
+        <section id="trackingTab">
+          <div class="fields">
+            <label>Display name<input name="name" maxlength="42" placeholder="Optional"></label>
+            <label>Tracking number<input name="passport_code" type="password" maxlength="7" inputmode="numeric" autocomplete="new-password"></label>
+          </div>
+          <p class="help">Enter the seven digits on the consulate receipt. Leave the field blank to keep your saved number.</p>
+          <label class="toggle">Automatic checks<input type="checkbox" name="automatic" role="switch"></label>
+          <p class="help">Checks continue while the local tracker runs, even if you close this tab.</p>
+          <div class="fields">
+            <label>Check every (minutes)<input type="number" name="minutes" min="0.5" max="10080" step="any"></label>
+            <label>Timeout (seconds)<input type="number" name="timeout" min="5" max="120"></label>
+          </div>
+          <label class="toggle">Show browser during checks<input type="checkbox" name="visible" role="switch"></label>
+          <p class="help">The official website may block hidden browsers.</p>
+          <button type="button" class="link" id="import">Import JSON settings</button><input type="file" id="file" accept=".json" hidden>
+        </section>
+        <section id="notificationsTab" hidden>
+          <p class="help">Choose any combination. Alerts start when a later check finds a change.</p>
+          <label class="toggle"><svg><use href="#screen"/></svg>Dashboard<input type="checkbox" name="in_app" role="switch"></label>
+          <label class="toggle"><svg><use href="#mail"/></svg>Email<input type="checkbox" name="email_enabled" role="switch"></label>
+          <div class="fields" id="mailFields">
+            <label>Sender address<input name="sender" type="email"></label>
+            <label>Recipient address<input name="recipient" type="email"></label>
+            <label>SMTP server<input name="smtp_server"></label>
+            <label>Port<input type="number" name="smtp_port" min="1" max="65535"></label>
+            <label>Username<input name="username" autocomplete="off"></label>
+            <label>App password<input type="password" name="password" autocomplete="new-password"></label>
+          </div>
+          <label class="toggle"><svg><use href="#send"/></svg>Telegram<input type="checkbox" name="telegram_enabled" role="switch"></label>
+          <div class="fields" id="botFields">
+            <label>Bot token<input type="password" name="bot_token" autocomplete="new-password"></label>
+            <label>Chat ID<input name="chat_id" autocomplete="off"></label>
+          </div>
+          <p class="help">Email and Telegram alerts omit your name, tracking number and status details.</p>
+        </section>
+      </div>
+      <p id="formError" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button class="primary" id="save">Save settings</button></div>
+    </form>
+  </dialog>
+  <dialog id="pasteDialog" aria-labelledby="pasteTitle">
+    <div class="dialog-head"><h2 id="pasteTitle">Paste status history</h2></div>
+    <div class="settings-scroll">
+      <p class="help">Open the <a class="link" href="https://passport.mfa.gov.ua/" target="_blank" rel="noreferrer">official site</a> and check the number ending in <b id="tail"></b>.</p>
+      <label>Copy and paste the complete status and date table.
+        <textarea id="rows" rows="6" maxlength="9000" placeholder="Статус    Дата"></textarea>
+      </label>
+      <p class="help">This replaces the displayed timeline. The tracker labels the result as pasted and sends no alerts.</p>
+      <p id="pasteError" role="alert" hidden></p>
+    </div>
+    <div class="dialog-actions"><button class="secondary" data-close>Cancel</button><button class="primary" id="saveRows">Save timeline</button></div>
+  </dialog>
+  <dialog id="message">
+    <h2></h2><p></p>
+    <div class="dialog-actions"><button class="secondary" data-close>Close</button>
+    <a class="primary" href="https://github.com/AlertX1978/ukraine-passport-checker/releases/latest" target="_blank" rel="noreferrer">View release <svg><use href="#external"/></svg></a>
+    <button class="primary" id="confirmStop">Stop tracker</button></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

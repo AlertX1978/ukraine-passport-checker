@@ -1,35 +1,23 @@
 @echo off
-echo ===============================================
-echo  Ukraine Passport Checker - Build Executable
-echo ===============================================
+setlocal
+pushd "%~dp0" || exit /b 1
 
-echo 🔍 Checking Python installation...
-python --version >nul 2>&1
-if errorlevel 1 (
-    echo ❌ Python is not installed or not in PATH
-    pause
-    exit /b 1
+if not exist ".venv\Scripts\python.exe" (
+    where py >nul 2>nul
+    if errorlevel 1 (
+        python -m venv .venv
+    ) else (
+        py -3 -m venv .venv
+    )
+    if errorlevel 1 goto failed
 )
+".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto failed
+".venv\Scripts\python.exe" build_exe.py || goto failed
+popd
+exit /b 0
 
-echo 📦 Installing/updating dependencies...
-pip install -r requirements.txt
-if errorlevel 1 (
-    echo ❌ Failed to install dependencies
-    pause
-    exit /b 1
-)
-
-echo 🔨 Building executable...
-python build_exe.py
-if errorlevel 1 (
-    echo ❌ Build failed!
-    pause
-    exit /b 1
-)
-
-echo ✅ Build completed successfully!
-echo 📂 Executable created at: dist\UkrainePassportChecker.exe
-echo 📦 Installer created at: dist\install.bat
-echo.
-echo You can now distribute the files in the 'dist' folder
+:failed
+echo Build failed. Check Python and the errors above.
+popd
 pause
+exit /b 1

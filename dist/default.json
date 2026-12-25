@@ -1,26 +1,23 @@
 {
-    "email": {
-        "sender": "sender@gmail.com",
-        "recipient": "recipient@gmail.com",
-        "smtp_server": "smtp.gmail.com",
-        "smtp_port": 587,
-        "username": "username@gmail.com",
-        "password": "password"
-    },
-    "passport_code": "passport_code_dhl",
-    "check_interval_seconds": 1800,
-    "timeouts": {
-        "search_input_wait": 5,
-        "search_button_wait": 5,
-        "result_wait": 5
-    },
-    "translations": {
-        "Статус": "Status",
-        "Дата": "Date",
-        "Заявку подано": "Application submitted",
-        "Дані відправлено на перевірку": "Data sent for verification",
-        "Дані відправлено на персоналізацію": "Data sent for personalization",
-        "Документ готовий": "Document ready",
-        "Документ видано": "Document issued"
-    }
+  "name": "",
+  "passport_code": "",
+  "check_interval_seconds": 1800,
+  "automatic": false,
+  "visible": true,
+  "timeout": 30,
+  "email": {
+    "enabled": false,
+    "sender": "",
+    "recipient": "",
+    "smtp_server": "smtp.gmail.com",
+    "smtp_port": 587,
+    "username": "",
+    "password": ""
+  },
+  "in_app": true,
+  "telegram": {
+    "enabled": false,
+    "bot_token": "",
+    "chat_id": ""
+  }
 }
